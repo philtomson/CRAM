@@ -1,0 +1,25 @@
+name = "CRAM"
+uuid = "3f6b1c2e-5d1a-4c7e-9a42-7b0d6e2f8a11"
+version = "1.0.0"
+
+[deps]
+AMDGPU = "21141c5a-9bdb-4563-92ae-f87d6854732e"
+JSON3 = "0f8b85d8-7281-11e9-16c2-39a750bddbf1"
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+NPZ = "15e1cf62-19b3-5cfa-8e77-841668bca605"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
+Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
+
+[compat]
+LinearAlgebra = "1.12.0"
+Random = "1.11.0"
+SHA = "0.7.0"
+Statistics = "1.11.5"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c093b8f6c1"
+
+[targets]
+test = ["Test"]

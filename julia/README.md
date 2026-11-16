@@ -1,0 +1,79 @@
+# CRAM in Julia (AMDGPU.jl)
+
+A Julia port of the Sudoku-Extreme and Maze-Unique parts of CRAM that runs on the CPU or on an AMD GPU (for example a
+Strix Halo, `gfx1151`) with [AMDGPU.jl](https://github.com/JuliaGPU/AMDGPU.jl). The PyTorch/Triton code in `cram/` and
+`experiments/` needs an NVIDIA GPU; this directory does not.
+
+The kernels are written once with [KernelAbstractions.jl](https://github.com/JuliaGPU/KernelAbstractions.jl). The
+`cram/` package never imports AMDGPU: a script names the backend (`--backend cpu` or `--backend amdgpu`).
+
+## What is ported
+
+| Part | Python | Julia |
+| --- | --- | --- |
+| Sudoku-Extreme energy, pseudolikelihood fit (SGD + momentum, cosine rate, proximal L1, digit relabeling) | `experiments/sudoku.py` `train` | `src/sudoku_fit.jl` |
+| Inference-ready model (`g`, neighbour blocks, `tau`, `ebar`, `hbar`) | `experiments/sudoku.py` `prepare` | `src/sudoku_fit.jl` |
+| Focused Gibbs search with the fitted stopping threshold | `cram/cram_sudoku_general.py` | `src/sudoku_search.jl` |
+| Maze-Unique free window energy, fit, focused Gibbs at T = 0 | `cram/cram_maze.py`, `cram/maze_unique.py`, `experiments/maze_unique.py` | `src/maze.jl` |
+
+Not ported: Maze-Hard, N-Queens, graph coloring, the baselines, the operation-count tooling, and the timing protocols.
+
+## Setup
+
+```sh
+julia --project=julia -e 'using Pkg; Pkg.instantiate()'
+julia --project=julia -t auto -e 'using Pkg; Pkg.test()'      # CPU only; never loads AMDGPU
+```
+
+AMDGPU.jl needs a working ROCm install (`/opt/rocm`, a readable `/dev/kfd`). Check it with
+`julia --project=julia -e 'using AMDGPU; AMDGPU.versioninfo()'`.
+
+## Data
+
+The Julia code reads the files that the Python data script writes, so run that once:
+
+```sh
+uv run python scripts/prepare_data.py sudoku        # needs about 32 GB of memory
+uv run python scripts/prepare_data.py maze-unique
+```
+
+`train900` / `dev100` of Maze-Unique are a numpy permutation that Julia cannot redraw. Export the indices once with
+`uv run python julia/scripts/export_dev_split.py julia/runs/maze_dev_split.npz` and pass `--dev-split` to the maze script.
+
+To use the paper's PyTorch models instead of refitting, convert them with `julia/scripts/pt_to_npz.py`.
+
+## Run
+
+```sh
+# Sudoku-Extreme: fit on train-s0, then search 1,000 development puzzles
+julia --project=julia -t auto julia/scripts/sudoku.jl fit    --split 0 --backend amdgpu
+julia --project=julia -t auto julia/scripts/sudoku.jl search --split 0 --backend amdgpu --data dev10k --n 1000
+
+# Maze-Unique: fit on all 1,000 training mazes, then score them (use --split dev100 --dev-split <npz> to score
+# development mazes after fitting on train900; the test split is scored once, at the end)
+julia --project=julia -t auto julia/scripts/maze_unique.jl train --split train --seed 0 --backend amdgpu
+julia --project=julia -t auto julia/scripts/maze_unique.jl score --split train --seed 0 --backend amdgpu
+```
+
+Outputs go to `julia/runs/` (ignored by git). The same rules as the Python code hold: tune on the development splits,
+score the test split once.
+
+## How it differs from the Python code
+
+* **No autodiff.** The gradient of the pseudolikelihood loss is written out. For Sudoku the energy is one symmetric
+  729 x 729 matrix, so a fit is a few dense matrix products (rocBLAS on the GPU). Training never differentiates through
+  a search, as in the paper.
+* **Random numbers.** A counter-based hash replaces torch's and Triton's generators, so CPU and GPU runs agree with each
+  other but not with the Python trajectories. A fit and a search follow the same procedure and distribution, so scores
+  agree statistically, not bit for bit. `experiments/runs/table/` records and `checkpoints/manifest.json` hashes are not
+  expected to match a Julia fit.
+* **Search kernel.** One work-item runs one chain (the Triton kernel uses one warp per chain). Fields are recomputed
+  exactly after every check of 4,096 moves, as in the Python code.
+* **Float32** throughout, as in the PyTorch code.
+
+## Tests
+
+`test/runtests.jl` checks the hand-written gradients against plain loops and finite differences, the layout
+conversions, that the rule-based Sudoku energy is solved by the kernel with no wrong stop, that a fit on synthetic
+Sudoku grids is searched correctly, and that the maze Gibbs search ends at a fixed point with exact fields.
+`CRAM_TEST_BACKEND=amdgpu` runs the same tests on the GPU.
