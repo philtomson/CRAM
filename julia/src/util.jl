@@ -21,7 +21,7 @@ end
 "Copy a host array to the backend (a plain `copy` on the CPU)."
 function todevice(backend, x::AbstractArray)
     a = KA.allocate(backend, eltype(x), size(x))
-    copyto!(a, x)
+    copyto!(a, x isa DenseArray ? x : Array(x))   # a BitArray or a view must be dense before it is copied
     return a
 end
 

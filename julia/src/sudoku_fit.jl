@@ -215,6 +215,7 @@ end
 "Local energies L[b, i, a] = sum_m S[i, m, a, y_m] + B[i, a] and the board energies E[b] for solutions `sol` (b, n)."
 function local_energies(Sm, B, sol_bn, backend)
     q = size(sol_bn, 1)
+    Sm, B = todevice(backend, Array(Sm)), todevice(backend, Array(B))   # accept host or device arrays
     Y = KA.allocate(backend, Float32, q, N, V)
     onehot_kernel!(backend)(Y, sol_bn; ndrange=(q, N))
     Y2 = reshape(Y, q, N * V)
