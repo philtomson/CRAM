@@ -248,3 +248,116 @@ end
     @test CRAM.maze_flop_step(1) == 2 * 2 * 2 * 9 * 900
     @test maze_gibbs_flop(1, 10) == CRAM.maze_flop_step(1) + 10 * (4 * 8 + 1800)
 end
+
+# ---------------------------------------------------------------- graph coloring
+"Random graphs on n vertices (edge probability pe) with one random proper 3-coloring each: edge indicators (b, P), colors (b, n)."
+function coloring_set(rng, b, n; pe=0.4)
+    I, J, _ = gc_pairs(n)
+    a = zeros(Float32, b, length(I)); y = zeros(Int32, b, n)
+    for r in 1:b
+        while true
+            col = rand(rng, 1:3, n)
+            adj = [rand(rng) < pe && col[I[p]] != col[J[p]] for p in eachindex(I)]   # edges only between different colors
+            a[r, :] = adj
+            y[r, :] = col
+            break
+        end
+    end
+    return a, y
+end
+
+@testset "graph coloring: the hand-written gradient against finite differences" begin
+    rng = Xoshiro(3)
+    n = 5; P = 10; b = 7
+    a, y = coloring_set(rng, b, n)
+    W0 = 0.3f0 .* randn(rng, Float32, 9P); Dm = 0.3f0 .* randn(rng, Float32, P, 9P); B = 0.3f0 .* randn(rng, Float32, n, 3)
+    I, J, pidx = gc_pairs(n)
+    function ref_loss(W0, Dm, B)            # plain loops in Float64
+        tot = 0.0
+        for r in 1:b
+            K = zeros(P, 3, 3)
+            for p in 1:P, c in 1:3, d in 1:3
+                q = ((p - 1) * 3 + c - 1) * 3 + d
+                K[p, c, d] = W0[q] + sum(a[r, t] * Dm[t, q] for t in 1:P)
+            end
+            for i in 1:n
+                f = Float64.(B[i, :])
+                for j in 1:n
+                    j == i && continue
+                    for c in 1:3
+                        f[c] += i < j ? K[pidx[i, j], c, y[r, j]] : K[pidx[j, i], y[r, j], c]
+                    end
+                end
+                tot += -log(exp(-f[y[r, i]]) / sum(exp.(-f)))
+            end
+        end
+        return tot / (b * n)
+    end
+    loss, gW0, gD, gB = gc_loss_grad(CPU(), W0, Dm, B, a, y, n)
+    @test loss ≈ ref_loss(W0, Dm, B) rtol = 1e-5
+    eps = 1e-3
+    for q in rand(rng, 1:9P, 6)
+        w1 = Float64.(W0); w2 = copy(w1); w1[q] += eps; w2[q] -= eps
+        @test gW0[q] ≈ (ref_loss(w1, Dm, B) - ref_loss(w2, Dm, B)) / 2eps atol = 2e-4
+    end
+    for _ in 1:6
+        t = rand(rng, 1:P); q = rand(rng, 1:9P)
+        d1 = Float64.(Dm); d2 = copy(d1); d1[t, q] += eps; d2[t, q] -= eps
+        @test gD[t, q] ≈ (ref_loss(W0, d1, B) - ref_loss(W0, d2, B)) / 2eps atol = 2e-4
+    end
+    for i in 1:n, c in 1:3
+        b1 = Float64.(B); b2 = copy(b1); b1[i, c] += eps; b2[i, c] -= eps
+        @test gB[i, c] ≈ (ref_loss(W0, Dm, b1) - ref_loss(W0, Dm, b2)) / 2eps atol = 2e-4
+    end
+end
+
+@testset "graph coloring: rule checker and layout" begin
+    A = gc_adjacency(Float32[1 1 0 0 1 0], 4)[:, :, 1]     # edges 12, 13, 24 (pairs in row-major order)
+    @test A[1, 2] && A[2, 1] && A[1, 3] && A[2, 4] && !A[3, 4]
+    @test gc_conflicts(A, [1, 2, 3, 1]) == 0
+    @test gc_conflicts(A, [1, 1, 2, 2]) == 1
+    @test gc_canonical([3, 3, 1, 2, 1]) == [1, 1, 2, 3, 2]
+    @test CRAM.gc_is_canonical([1, 2, 1, 3]) && !CRAM.gc_is_canonical([2, 1, 1])
+    cands = CRAM.gc_canonical_colorings(4)
+    @test length(cands) == 14                               # 1 + 7 + 6 canonical colorings of 4 vertices with at most 3 colors
+    @test all(CRAM.gc_is_canonical, cands)
+    # a model survives the trip through the Python checkpoint layout
+    rng = Xoshiro(5)
+    a, y = coloring_set(rng, 40, 5)
+    m, _ = fit_graph_coloring(GraphColoringFit(updates=4), a, y, 5)
+    d = export_graph_coloring(m)
+    m2 = graph_coloring_model(5, d["W0"], d["D"], d["B"], d["tpair"], d["tvert"]; theta=m.theta, tau=m.tau, ebar=m.ebar, hbar=m.hbar)
+    @test m2.W0 == m.W0 && m2.Dm == m.Dm && m2.B == m.B
+    m3 = graph_coloring_model(5, permutedims(d["W0"], (3, 2, 1)), permutedims(d["D"], (4, 3, 2, 1)), permutedims(d["B"]),
+                              permutedims(d["tpair"]), d["tvert"]; theta=m.theta, tau=m.tau, ebar=m.ebar, hbar=m.hbar)
+    @test m3.Dm == m.Dm                                     # NPZ.jl's reversed dimensions are accepted
+end
+
+@testset "graph coloring: fit, then search held-out graphs" begin
+    rng = Xoshiro(11)
+    n = 6
+    a, y = coloring_set(rng, 600, n; pe=0.45)
+    m, info = fit_graph_coloring(GraphColoringFit(updates=256, lr=10f0, lam=1f-3), a, y, n; backend=BACKEND)
+    @test info.loss[end] < info.loss[1]
+    @test isfinite(m.hbar) && m.hbar > 0
+    at, _ = coloring_set(rng, 40, n; pe=0.45)
+    for stop in (:terms, :tau)
+        res = solve_graph_coloring(m, GraphColoringSearch(samples=4, temperature=2.0, cap=4000, stop=stop, seed=1), at; backend=BACKEND)
+        A = gc_adjacency(at, n)
+        conf = [gc_conflicts(view(A, :, :, g), view(res.boards, g, s, :)) for g in 1:40, s in 1:4]
+        @test all(res.moves .<= 4000)
+        if stop == :terms          # the paper's stopping test: a chain that stops is a proper coloring
+            @test count(res.stopped .& (conf .> 0)) == 0
+            @test count(conf .== 0) >= 0.9 * length(conf)
+        else                       # tau (E <= tau + 1e-3) is looser on so small a fit: only its own contract is checked
+            @test all(res.energy[res.stopped] .<= m.tau + 1e-3 + 1e-9)
+        end
+        sc = score_graph_coloring(at, res; ks=(1, 4))
+        @test 0 <= sc["coverage_4"] <= 1
+        @test sc["flop_1"] ≈ CRAM.gc_assembly_flop(n) + sum(res.chain_flop[:, 1]) / 40
+    end
+    # the same seed gives the same chains on a repeat
+    cfg = GraphColoringSearch(samples=2, temperature=2.0, cap=500, stop=:terms, seed=7)
+    r1 = solve_graph_coloring(m, cfg, at; backend=BACKEND); r2 = solve_graph_coloring(m, cfg, at; backend=BACKEND)
+    @test r1.boards == r2.boards && r1.moves == r2.moves
+end
