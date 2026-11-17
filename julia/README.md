@@ -123,6 +123,12 @@ seeds 0, 1, 2, each scored once (CPU run; the paper's recipes, nothing tuned):
 | N-Queens 10 x 10 (18,466 rows): N = 1 valid; majority of 20 | 0.9949, 0.9942, 0.9945; 0.9996, 0.9998, 0.9997 | 0.9940; 0.9998 (seed 0) |
 | same: Cov@20 (group mean); mean operations for 1 chain | 0.909 (0.794), 0.910 (0.796), 0.909 (0.794); 1.03M, 1.05M, 1.05M | 0.9095 (0.7947); 1.05M (seed 0) |
 
+The same four test sets scored on the AMD GPU (`--backend amdgpu`, same recipes, seeds 0, 1, 2) agree with the CPU run to
+float32 noise: the graph-coloring numbers are identical in 5 of 6 runs (the sixth differs in the operation counts only), and
+the N-Queens scores differ by at most 0.0003 (a fit done on the GPU rounds slightly differently, which moves a few chains). Searches
+take 1.2 s (N-Queens 8 x 8), 28 s (10 x 10), 0.13 s (graph coloring 8) and 0.45 s (graph coloring 10) per seed. The test suite
+passes on the GPU (`CRAM_TEST_BACKEND=amdgpu`), with at least 12 GB of memory still free beside the other job.
+
 No search stopped on a wrong board (wrong stops 0 everywhere). Single-output accuracy at 10 vertices is one graph lower
 per seed than the paper's mean (one chain of 192 reaches the cap); the 8-vertex runs match it.
 

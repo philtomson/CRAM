@@ -178,7 +178,7 @@ function fit_nqueens(cfg::NQueensFit, given::AbstractMatrix{Bool}, label::Abstra
     for k in 0:cfg.updates-1
         nq_build_kernel!(backend)(M, J, offd; ndrange=(c, c))
         Z = Y * M
-        Z .+= h[1]
+        Z .+= reshape(h, 1, 1)
         nq_resid_kernel!(backend)(R, nll, Z, Y, Wt; ndrange=(u, c))
         gM = transpose(R) * Y
         G = gM .+ transpose(gM)
