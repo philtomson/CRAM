@@ -58,6 +58,22 @@ julia --project=julia -t auto julia/scripts/maze_unique.jl score --split train -
 Outputs go to `julia/runs/` (ignored by git). The same rules as the Python code hold: tune on the development splits,
 score the test split once.
 
+## Results on an AMD Strix Halo (gfx1151, AMDGPU.jl)
+
+Run with `--backend amdgpu`, beside another job that held about 85 GB of the shared memory. This port's own random
+numbers differ from the Python code's, so the Sudoku numbers agree statistically, not bit for bit.
+
+| Run | Result | Paper's record |
+| --- | --- | --- |
+| Maze-Unique, 3 seeds, 1,000 test mazes each | 1,000 / 1,000 solved each, no wrong stops; mean 560,511.72 operations | 100%; 560,511.72 |
+| Maze-Unique fit (18 parameters, 20 SGD updates) | 0.33 s | 0.12 s on an H200 |
+| Sudoku-Extreme, split 0, 200 development puzzles | 200 / 200 solved, no wrong stops; mean 1.34e9 operations, median 4.4e8 | 99.996% over 412,786 test puzzles; mean 1.27e9, median 3.5e8 |
+| Sudoku-Extreme fit on `train-s0` (32 updates) | 0.29 s | 0.043 s on an H200 |
+
+The Sudoku search used a budget of 4e10 operations per puzzle instead of the paper's 4e11 (every puzzle stopped under
+it) and has not been run on the full test set. The 200-puzzle search took 589 s, mostly in the last one or two hard
+puzzles, which leave the GPU nearly idle. The fit times include small host-to-device copies at each update.
+
 ## How it differs from the Python code
 
 * **No autodiff.** The gradient of the pseudolikelihood loss is written out. For Sudoku the energy is one symmetric

@@ -35,7 +35,7 @@ end
 function main(argv)
     mode = argv[1]
     o = parse_args(argv[2:end])
-    backend = backend_from_name(get(o, "backend", "cpu"))
+    backend = BACKEND
     split = parse(Int, get(o, "split", "0"))
     out = get(o, "out", joinpath(@__DIR__, "..", "runs", "sudoku", "s$split"))
     mkpath(out)
@@ -85,6 +85,12 @@ function main(argv)
     else
         error("mode must be fit or search")
     end
+end
+
+# The backend is loaded here, at top level, before `main` runs: loading AMDGPU inside `main` would leave its methods
+# invisible to the code that is already running (Julia world age).
+const BACKEND = let i = findfirst(==("--backend"), ARGS)
+    backend_from_name(i === nothing ? "cpu" : ARGS[i+1])
 end
 
 main(ARGS)
