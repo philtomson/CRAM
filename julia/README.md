@@ -28,6 +28,18 @@ julia --project=julia -t auto -e 'using Pkg; Pkg.test()'      # CPU only; never 
 AMDGPU.jl needs a working ROCm install (`/opt/rocm`, a readable `/dev/kfd`). Check it with
 `julia --project=julia -e 'using AMDGPU; AMDGPU.versioninfo()'`.
 
+**Warning "ROCm libraries from outside this artifact are loaded".** AMDGPU.jl brings its own ROCm in a Julia artifact.
+If `LD_LIBRARY_PATH` also points at another ROCm (a local build, a module, a container), some of its libraries load too and
+two ROCm versions are live in one process. The tests and runs in this README completed correctly with the warning
+showing, but AMDGPU.jl notes that it can cause compile failures or wrong results. To avoid it, hide the other ROCm from
+Julia only, and leave your shell as it is:
+
+```sh
+env -u LD_LIBRARY_PATH -u ROCM_PATH julia --project=julia -t auto julia/scripts/sudoku.jl ...
+```
+
+(This workaround has not been tried on the machine used for the results below.)
+
 ## Data
 
 The Julia code reads the files that the Python data script writes, so run that once:
@@ -68,11 +80,13 @@ numbers differ from the Python code's, so the Sudoku numbers agree statistically
 | Maze-Unique, 3 seeds, 1,000 test mazes each | 1,000 / 1,000 solved each, no wrong stops; mean 560,511.72 operations | 100%; 560,511.72 |
 | Maze-Unique fit (18 parameters, 20 SGD updates) | 0.33 s | 0.12 s on an H200 |
 | Sudoku-Extreme, split 0, 200 development puzzles | 200 / 200 solved, no wrong stops; mean 1.34e9 operations, median 4.4e8 | 99.996% over 412,786 test puzzles; mean 1.27e9, median 3.5e8 |
+| Sudoku-Extreme, split 0, 2,000 development puzzles | 1,993 / 2,000 solved, no wrong stops, 7 not stopped within the budget; mean 1.22e9 operations, median 4.0e8; 1,048 s | as above |
 | Sudoku-Extreme fit on `train-s0` (32 updates) | 0.29 s | 0.043 s on an H200 |
 
-The Sudoku search used a budget of 4e10 operations per puzzle instead of the paper's 4e11 (every puzzle stopped under
-it) and has not been run on the full test set. The 200-puzzle search took 589 s, mostly in the last one or two hard
-puzzles, which leave the GPU nearly idle. The fit times include small host-to-device copies at each update.
+The Sudoku searches used a budget of 4e10 operations per puzzle instead of the paper's 4e11. The 7 unstopped puzzles of
+the 2,000 ran to that cap, so they may solve with the paper's budget (not checked). Neither search was run on the full
+test set. The 200-puzzle search took 589 s (0.34 puzzles/s) and the 2,000-puzzle search 1,048 s (1.9 puzzles/s); both spend most of
+their time on the last few hard puzzles, which leave the GPU nearly idle. The fit times include small host-to-device copies at each update.
 
 ## How it differs from the Python code
 
