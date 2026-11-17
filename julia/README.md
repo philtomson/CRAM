@@ -81,10 +81,11 @@ numbers differ from the Python code's, so the Sudoku numbers agree statistically
 | Maze-Unique fit (18 parameters, 20 SGD updates) | 0.33 s | 0.12 s on an H200 |
 | Sudoku-Extreme, split 0, 200 development puzzles | 200 / 200 solved, no wrong stops; mean 1.34e9 operations, median 4.4e8 | 99.996% over 412,786 test puzzles; mean 1.27e9, median 3.5e8 |
 | Sudoku-Extreme, split 0, 2,000 development puzzles | 1,993 / 2,000 solved, no wrong stops, 7 not stopped within the budget; mean 1.22e9 operations, median 4.0e8; 1,048 s | as above |
+| Sudoku-Extreme, split 0, same 2,000 development puzzles at the paper's 4e11 budget | 2,000 / 2,000 solved, no wrong stops; mean 1.46e9 operations, median 4.0e8, p99.9 7.9e10, max 2.1e11; 4,446 s | as above |
 | Sudoku-Extreme fit on `train-s0` (32 updates) | 0.29 s | 0.043 s on an H200 |
 
 The Sudoku searches used a budget of 4e10 operations per puzzle instead of the paper's 4e11. The 7 unstopped puzzles of
-the 2,000 ran to that cap, so they may solve with the paper's budget (not checked). Neither search was run on the full
+the 2,000 ran to that cap; rerun at 4e11 all 2,000 solved (the slowest took 2.1e11 operations). Neither search was run on the full
 test set. The 200-puzzle search took 589 s (0.34 puzzles/s) and the 2,000-puzzle search 1,048 s (1.9 puzzles/s); both spend most of
 their time on the last few hard puzzles, which leave the GPU nearly idle. The fit times include small host-to-device copies at each update.
 
