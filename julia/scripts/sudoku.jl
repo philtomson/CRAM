@@ -62,26 +62,52 @@ function main(argv)
         size(B) == (81, 9) || (B = permutedims(B))
         Sm = CRAM.Sm_from_W(W)
         model = CRAM.prepare_sudoku(Sm, B, tsol; backend, W)
-        lo = parse(Int, get(o, "lo", "0"))
+        lo0 = parse(Int, get(o, "lo", "0"))
         n = parse(Int, get(o, "n", "0"))
         data = get(o, "data", "dev10k")
-        rows = n == 0 ? (lo+1:typemax(Int)) : (lo+1:lo+n)
         full_sol, full_free = load_sudoku(split_path(data))
-        hi = min(size(full_sol, 2), last(rows))
-        sol, free = full_sol[:, first(rows):hi], full_free[:, first(rows):hi]
+        total = size(full_sol, 2)
+        stop_at = n == 0 ? total : min(total, lo0 + n)
+        chunk = parse(Int, get(o, "chunk", string(stop_at - lo0)))
+        data == "full-all" && get(o, "chunk", "") == "" && @warn "scoring the whole test set in one chunk; use --chunk for a resumable run"
         cfg = SudokuSearch(seed=split, hi=parse(Float64, get(o, "hi", "0.40")), lo=parse(Float64, get(o, "lo-t", "0.31")),
                            theta=parse(Float64, get(o, "theta", "0.45")), stop=Symbol(get(o, "stop", "fit")),
                            scale=Symbol(get(o, "scale", "hbar")), cap=parse(Float64, get(o, "cap", "4e11")))
-        st = CRAM.SudokuState(model, cfg, sol, free; backend)
-        res = CRAM.run_search!(st)
-        sm = summarize_search(res)
-        println(sm, "  seconds ", res.seconds)
-        dump_json(Dict("data" => data, "lo" => lo, "n" => size(sol, 2), "split" => split, "summary" => sm,
-                       "seconds" => res.seconds, "backend" => string(typeof(backend)),
-                       "settings" => Dict("hi" => cfg.hi, "lo" => cfg.lo, "theta" => cfg.theta, "scale" => string(cfg.scale),
-                                          "stop" => string(cfg.stop), "g" => model.g, "D" => model.D,
-                                          "tau" => model.tau_train, "ebar" => model.ebar, "hbar" => model.hbar)),
-                  joinpath(out, "search-$(data)-$(lo).json"))
+        settings = Dict("hi" => cfg.hi, "lo" => cfg.lo, "theta" => cfg.theta, "scale" => string(cfg.scale),
+                        "stop" => string(cfg.stop), "cap" => cfg.cap, "g" => model.g, "D" => model.D,
+                        "tau" => model.tau_train, "ebar" => model.ebar, "hbar" => model.hbar)
+        # one file per chunk, written when the chunk ends; a rerun skips the chunks that exist (the run is resumable)
+        cdir = joinpath(out, "chunks-$(data)-cap$(cfg.cap)")
+        mkpath(cdir)
+        for lo in lo0:chunk:stop_at-1
+            hi_i = min(lo + chunk, stop_at)
+            cpath = joinpath(cdir, "$(lo)-$(hi_i).npz")
+            if isfile(cpath)
+                println("chunk $lo-$hi_i exists; skipped")
+                continue
+            end
+            sol, free = full_sol[:, lo+1:hi_i], full_free[:, lo+1:hi_i]
+            st = CRAM.SudokuState(model, cfg, sol, free; backend)
+            res = CRAM.run_search!(st)
+            sm = summarize_search(res)
+            println("chunk $lo-$hi_i: ", sm, "  seconds ", round(res.seconds; digits=1)); flush(stdout)
+            tmp = cpath * ".tmp.npz"
+            npzwrite(tmp, Dict("flops" => Float64.(res.flops), "solved" => UInt8.(res.solved),
+                               "stopped" => UInt8.(res.stopped), "seconds" => [res.seconds]))
+            mv(tmp, cpath; force=true)
+        end
+        # aggregate every chunk of this slice
+        fl = Float64[]; sv = Bool[]; stp = Bool[]; secs = 0.0
+        for lo in lo0:chunk:stop_at-1
+            d = npzread(joinpath(cdir, "$(lo)-$(min(lo + chunk, stop_at)).npz"))
+            append!(fl, d["flops"]); append!(sv, d["solved"] .== 1); append!(stp, d["stopped"] .== 1); secs += d["seconds"][1]
+        end
+        sm = summarize_search((; flops=fl, solved=sv, stopped=stp))
+        println(sm, "  seconds ", secs)
+        dump_json(Dict("data" => data, "lo" => lo0, "n" => length(fl), "split" => split, "summary" => sm,
+                       "seconds" => secs, "backend" => string(typeof(backend)), "chunk" => chunk,
+                       "unsolved_index" => findall(.!sv) .+ lo0, "settings" => settings),
+                  joinpath(out, "search-$(data)-$(lo0).json"))
     else
         error("mode must be fit or search")
     end
