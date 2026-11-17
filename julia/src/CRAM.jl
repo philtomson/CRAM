@@ -8,6 +8,7 @@ Covered (a port of the PyTorch/Triton code in `cram/` and `experiments/`):
   * Sudoku-Extreme: the general pairwise energy, its pseudolikelihood fit (SGD + momentum + cosine rate + proximal L1,
     digit relabeling), the inference-ready model, and the focused Gibbs search.      -> `sudoku_fit.jl`, `sudoku_search.jl`
   * Maze-Unique: the free-kernel window energy, its pseudolikelihood fit, and focused Gibbs at T = 0.   -> `maze.jl`
+  * N-Queens (the offset-shared Ising energy): the fit, the focused heat-bath search and GRAM's metrics.   -> `nqueens.jl`
   * Graph coloring (the `full` arm): the fit, the focused heat-bath search and GRAM's metrics.   -> `graph_coloring.jl`
 
 Differences from the Python code, all on purpose:
@@ -38,6 +39,8 @@ export MazeFit, fit_maze, load_maze, maze_kernel, gibbs_maze, maze_pl_loss, dev_
 export GraphColoringFit, GraphColoringSearch, GraphColoringModel, load_graph_coloring, validation_rows, fit_graph_coloring,
        solve_graph_coloring, score_graph_coloring, graph_coloring_model, export_graph_coloring, gc_loss_grad, gc_assemble,
        gc_adjacency, gc_conflicts, gc_canonical, gc_pairs
+export NQueensFit, NQueensSearch, NQueensModel, load_nqueens, fit_nqueens, solve_nqueens, score_nqueens, nq_valid,
+       nq_completions, nq_offsets, nq_matrix
 export dump_json
 
 include("util.jl")
@@ -45,5 +48,6 @@ include("sudoku_fit.jl")
 include("sudoku_search.jl")
 include("maze.jl")
 include("graph_coloring.jl")
+include("nqueens.jl")
 
 end # module

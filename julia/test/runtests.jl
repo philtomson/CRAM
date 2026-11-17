@@ -361,3 +361,114 @@ end
     r1 = solve_graph_coloring(m, cfg, at; backend=BACKEND); r2 = solve_graph_coloring(m, cfg, at; backend=BACKEND)
     @test r1.boards == r2.boards && r1.moves == r2.moves
 end
+
+# ---------------------------------------------------------------- N-Queens
+"Boards of n queens by random permutations that are valid (rejection sampling), as (c, k) Bool."
+function queen_boards(rng, n, k)
+    out = zeros(Bool, n * n, k)
+    j = 0
+    while j < k
+        p = randperm(rng, n)
+        b = zeros(Bool, n * n)
+        for r in 1:n; b[(r - 1) * n + p[r]] = true; end
+        nq_valid(b, n) || continue
+        j += 1
+        out[:, j] = b
+    end
+    return out
+end
+
+@testset "n-queens: rules, completions and offsets" begin
+    @test length(nq_completions(falses(16), 4)) == 2
+    @test length(nq_completions(falses(64), 8)) == 92
+    g = falses(64); g[1] = true                              # a queen in the corner of an 8 x 8 board
+    @test length(nq_completions(g, 8)) == 4
+    @test all(b -> nq_valid(b, 8) && all(b .>= g), nq_completions(g, 8))
+    @test length(nq_completions(g, 8; limit=2)) == 2
+    @test !nq_valid(Bool[1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 4)
+    offsets, off, ptr, pa, pb = nq_offsets(5)
+    @test size(offsets, 1) == 2 * 5 * 4 && issymmetric(off) && all(diag(off) .== 0)
+    @test length(pa) == 25 * 24 ÷ 2 && ptr[end] == length(pa) + 1
+    @test all(off[pa[k], pb[k]] == d for d in 1:size(offsets, 1) for k in ptr[d]:ptr[d+1]-1)
+    @test all(offsets[:, 1] .>= 0) && all(offsets[offsets[:, 1] .== 0, 2] .> 0)
+end
+
+@testset "n-queens: one update against a plain-loop gradient; the ready statistics" begin
+    rng = Xoshiro(21)
+    n = 4; c = 16
+    sol = queen_boards(rng, n, 2)
+    rows = 30
+    label = sol[:, rand(rng, 1:2, rows)]
+    given = falses(c, rows)
+    for r in 1:rows
+        q = findall(label[:, r])
+        given[q[randperm(rng, length(q))[1:rand(rng, 1:2)]], r] .= true
+    end
+    offsets, off, ptr, pa, pb = nq_offsets(n)
+    D = size(offsets, 1)
+    function loss(J, h)
+        tot = 0.0; free = 0
+        for r in 1:rows, i in 1:c
+            given[i, r] && continue
+            z = h + sum(J[off[i, j]] * label[j, r] for j in 1:c if j != i)
+            y = label[i, r]
+            tot += y ? log1p(exp(z)) : log1p(exp(-z))
+            free += 1
+        end
+        return tot / free
+    end
+    # one update from zero: J = -lr g / pre, h = -lr g_h (momentum starts at zero, lr_0 = lr)
+    lr = 0.5
+    m, _ = fit_nqueens(NQueensFit(updates=1, lr=Float32(lr), precond=true), given, label, n; backend=BACKEND)
+    cnt = Float64.(diff(ptr)); pre = cnt ./ (sum(cnt) / D)
+    eps = 1e-4
+    for d in 1:D
+        J1 = zeros(D); J2 = zeros(D); J1[d] += eps; J2[d] -= eps
+        @test m.J[d] ≈ -lr * (loss(J1, 0.0) - loss(J2, 0.0)) / 2eps / pre[d] atol = 2e-5
+    end
+    @test m.h ≈ -lr * (loss(zeros(D), eps) - loss(zeros(D), -eps)) / 2eps atol = 2e-5
+    # ready: tau, unit, delta against plain loops on the distinct solutions
+    m2, _ = fit_nqueens(NQueensFit(updates=8, lr=5f0), given, label, n; backend=BACKEND)
+    Ms = nq_matrix(n, m2.J)
+    @test issymmetric(Ms) && all(diag(Ms) .== 0)
+    energy(x) = sum(Ms[i, j] * x[i] * x[j] for i in 1:c for j in i+1:c) + m2.h * sum(x)
+    used = unique(eachcol(label))
+    @test m2.tau ≈ maximum(energy(Float32.(x)) for x in used) atol = 1e-4
+    margins = [x[i] ? -(m2.h + sum(Ms[i, j] * x[j] for j in 1:c)) : (m2.h + sum(Ms[i, j] * x[j] for j in 1:c)) for x in used for i in 1:c]
+    @test m2.delta ≈ minimum(margins) atol = 1e-4
+end
+
+@testset "n-queens: search with a rule-based energy" begin
+    rng = Xoshiro(22)
+    n = 6; c = 36
+    offsets, off, ptr, pa, pb = nq_offsets(n)
+    attack = [(dr == 0 || dc == 0 || abs(dr) == abs(dc)) for (dr, dc) in eachrow(offsets)]
+    J = Float32.(3 .* attack); h = -2f0                      # E >= -2n, with equality exactly on the valid boards
+    model = NQueensModel(n, offsets, J, h, nq_matrix(n, J), -2.0 * n, 3.0, 1.0)
+    sol = queen_boards(rng, n, 25)
+    given = copy(sol); for j in 1:size(given, 2); q = findall(given[:, j]); given[q[randperm(rng, n)[1:3]], j] .= false; end
+    cfg = NQueensSearch(chains=3, temperature=1.0, cap=20000, stop=:energy, seed=3)
+    res = solve_nqueens(model, cfg, given; backend=BACKEND)
+    ok = [nq_valid(view(res.boards, :, k, r), n) for k in 1:3, r in 1:25]
+    held = [all(res.boards[:, k, r] .>= given[:, r]) for k in 1:3, r in 1:25]
+    @test count(res.stopped .& .!ok) == 0                    # the energy test stops only on valid boards
+    @test all(held)                                          # given queens never move
+    @test count(res.stopped) >= 0.8 * length(ok)
+    @test all(res.moves[res.stopped] .<= 20000) && all(res.energy[res.stopped] .<= model.tau + 1e-3 + 1e-4)
+    @test res.flop[1, 1] == CRAM.nq_init_flop(c) + res.moves[1, 1] * CRAM.nq_move_flop(c)
+    # the local test: a chain that stops has every free cell at a margin of at least delta - margin
+    cfgl = NQueensSearch(chains=2, temperature=1.0, cap=3000, stop=:local, seed=4)
+    rl = solve_nqueens(model, cfgl, given; backend=BACKEND)
+    for r in 1:25, k in 1:2
+        rl.stopped[k, r] || continue
+        x = Float32.(rl.boards[:, k, r]); g1 = model.h .+ model.M * x
+        mg = ifelse.(rl.boards[:, k, r], -g1, g1)
+        @test all(mg[.!given[:, r]] .>= model.delta - cfgl.margin - 1e-4)
+    end
+    # same seed, same chains
+    r2 = solve_nqueens(model, cfg, given; backend=BACKEND)
+    @test r2.boards == res.boards && r2.moves == res.moves
+    # GRAM's metrics on the chains
+    sc = score_nqueens(given, sol, solve_nqueens(model, NQueensSearch(chains=20, cap=4000, stop=:energy, seed=5), given; backend=BACKEND), n)
+    @test sc["wrong_stops"] == 0 && 0 <= sc["cov20"] <= 1 && sc["pass20"] >= sc["acc_n1"] - 1e-12
+end

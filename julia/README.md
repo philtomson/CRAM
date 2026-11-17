@@ -1,6 +1,6 @@
 # CRAM in Julia (AMDGPU.jl)
 
-A Julia port of the Sudoku-Extreme and Maze-Unique parts of CRAM that runs on the CPU or on an AMD GPU (for example a
+A Julia port of the Sudoku-Extreme, Maze-Unique, N-Queens and graph-coloring parts of CRAM that runs on the CPU or on an AMD GPU (for example a
 Strix Halo, `gfx1151`) with [AMDGPU.jl](https://github.com/JuliaGPU/AMDGPU.jl). The PyTorch/Triton code in `cram/` and
 `experiments/` needs an NVIDIA GPU; this directory does not.
 
@@ -15,8 +15,12 @@ The kernels are written once with [KernelAbstractions.jl](https://github.com/Jul
 | Inference-ready model (`g`, neighbour blocks, `tau`, `ebar`, `hbar`) | `experiments/sudoku.py` `prepare` | `src/sudoku_fit.jl` |
 | Focused Gibbs search with the fitted stopping threshold | `cram/cram_sudoku_general.py` | `src/sudoku_search.jl` |
 | Maze-Unique free window energy, fit, focused Gibbs at T = 0 | `cram/cram_maze.py`, `cram/maze_unique.py`, `experiments/maze_unique.py` | `src/maze.jl` |
+| N-Queens: offset-shared Ising energy (the paper's recipe), pseudolikelihood fit, focused heat-bath search, GRAM's metrics | `experiments/nqueens_offset.py` (arm `ising`), `cram/cram_nqueens.py`, `cram/nqueens_data.py` | `src/nqueens.jl` |
+| Graph coloring: the `full` arm (pair tables that read every edge token), pseudolikelihood + L1 fit, focused heat-bath search, GRAM's metrics | `cram/cram_graph_coloring.py`, `experiments/graph_coloring.py`, `cram/graph_coloring_data.py` | `src/graph_coloring.jl` |
 
-Not ported: Maze-Hard, N-Queens, graph coloring, the baselines, the operation-count tooling, and the timing protocols.
+Not ported: Maze-Hard, the baselines, the operation-count tooling, the timing protocols, and the tuning stages of N-Queens
+and graph coloring (`tune`, `select`, `screen`, `summary`: the Julia scripts use the paper's selected recipes). N-Queens covers
+only the `ising` arm that the paper reports; graph coloring only the `full` arm.
 
 ## Setup
 
@@ -47,7 +51,13 @@ The Julia code reads the files that the Python data script writes, so run that o
 ```sh
 uv run python scripts/prepare_data.py sudoku        # needs about 32 GB of memory
 uv run python scripts/prepare_data.py maze-unique
+# N-Queens and graph coloring: GRAM's own builders, run in a clone of GRAM at the pinned commit (writes data/gram)
+git clone https://github.com/ahn-ml/gram-release third_party/gram-release && git -C third_party/gram-release checkout f2e32b9b11737890bfd4f39ead4cbea90835f91b
+uv run --no-project --with numpy --with huggingface_hub --with tyro --with argdantic --with pydantic --with tqdm \
+    python scripts/prepare_data.py multi-solution --a.gram-src third_party/gram-release
 ```
+(The option is `--a.gram-src`; the `--gram-src` in that script's docstring is rejected by tyro. The `--with` list is what GRAM's
+builders import, so that no torch install is needed. The graph-coloring builder downloads the dataset from Hugging Face.)
 
 `train900` / `dev100` of Maze-Unique are a numpy permutation that Julia cannot redraw. Export the indices once with
 `uv run python julia/scripts/export_dev_split.py julia/runs/maze_dev_split.npz` and pass `--dev-split` to the maze script.
@@ -65,6 +75,12 @@ julia --project=julia -t auto julia/scripts/sudoku.jl search --split 0 --backend
 # development mazes after fitting on train900; the test split is scored once, at the end)
 julia --project=julia -t auto julia/scripts/maze_unique.jl train --split train --seed 0 --backend amdgpu
 julia --project=julia -t auto julia/scripts/maze_unique.jl score --split train --seed 0 --backend amdgpu
+
+# N-Queens (the paper's recipe, chosen at 10 x 10 and used unchanged at 8 x 8) and graph coloring (arm full): fit, then score
+# GRAM's test split (once per seed 0, 1, 2; a seed whose result file exists is skipped)
+julia --project=julia -t auto julia/scripts/nqueens.jl test --n 10 --backend amdgpu
+julia --project=julia -t auto julia/scripts/graph_coloring.jl test --n 8 --backend amdgpu
+julia --project=julia -t auto julia/scripts/graph_coloring.jl validate --n 8      # fit without 10% of the graphs, search them
 ```
 
 Outputs go to `julia/runs/` (ignored by git). The same rules as the Python code hold: tune on the development splits,
@@ -88,6 +104,27 @@ The Sudoku searches used a budget of 4e10 operations per puzzle instead of the p
 the 2,000 ran to that cap; rerun at 4e11 all 2,000 solved (the slowest took 2.1e11 operations). Neither search was run on the full
 test set. The 200-puzzle search took 589 s (0.34 puzzles/s) and the 2,000-puzzle search 1,048 s (1.9 puzzles/s); both spend most of
 their time on the last few hard puzzles, which leave the GPU nearly idle. The fit times include small host-to-device copies at each update.
+
+## N-Queens and graph coloring: results
+
+Fits are deterministic (full batch, zero start), so a Julia fit equals the paper's checkpoint up to float32 rounding:
+largest parameter difference 2.7e-6 / 8.9e-7 (graph coloring, 8 / 10 vertices; parameters up to 3.7), 4.8e-6 / 2.4e-6
+(N-Queens 8 x 8 / 10 x 10, couplings up to 6.9); the final loss, `tau`, `unit`, `delta`, `ebar` and `hbar` agree to 5-6
+digits. The searches use this port's own random numbers, so their scores agree with the records statistically. Test split,
+seeds 0, 1, 2, each scored once (CPU run; the paper's recipes, nothing tuned):
+
+| Run | Julia, per seed | Paper's record |
+| --- | --- | --- |
+| Graph coloring 8 vertices (255 graphs): single output proper | 1.000, 1.000, 1.000 | 1.000 (per seed) |
+| same: Cov@20; mean operations for 1 chain | 0.889, 0.889, 0.894; 21.4k, 21.2k, 23.0k | 0.889; 21.3k |
+| Graph coloring 10 vertices (192 graphs): single output proper | 0.995, 0.995, 0.995 | 0.998 (mean) |
+| same: Cov@20; chains at the cap (of 3,840); mean operations for 1 chain | 0.531, 0.529, 0.526; 13, 15, 12; 77k, 73k, 81k | 0.526; 13.3; 75k |
+| N-Queens 8 x 8 (1,240 rows): N = 1 valid; Cov@20; mean operations for 1 chain | 1.000, 1.000, 0.999; 0.980, 0.981, 0.980; 228k, 245k, 256k | 0.999; 0.980; 237k (seed 0) |
+| N-Queens 10 x 10 (18,466 rows): N = 1 valid; majority of 20 | 0.9949, 0.9942, 0.9945; 0.9996, 0.9998, 0.9997 | 0.9940; 0.9998 (seed 0) |
+| same: Cov@20 (group mean); mean operations for 1 chain | 0.909 (0.794), 0.910 (0.796), 0.909 (0.794); 1.03M, 1.05M, 1.05M | 0.9095 (0.7947); 1.05M (seed 0) |
+
+No search stopped on a wrong board (wrong stops 0 everywhere). Single-output accuracy at 10 vertices is one graph lower
+per seed than the paper's mean (one chain of 192 reaches the cap); the 8-vertex runs match it.
 
 ## How it differs from the Python code
 
