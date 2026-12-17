@@ -472,3 +472,57 @@ end
     sc = score_nqueens(given, sol, solve_nqueens(model, NQueensSearch(chains=20, cap=4000, stop=:energy, seed=5), given; backend=BACKEND), n)
     @test sc["wrong_stops"] == 0 && 0 <= sc["cov20"] <= 1 && sc["pass20"] >= sc["acc_n1"] - 1e-12
 end
+
+# ---------------------------------------------------------------- Maze-Hard
+include("maze_hard_ref.jl")
+
+@testset "maze-hard: the settle, the loss and every gradient against a Float64 dense reference" begin
+    H = W = 8
+    rng = MersenneTwister(3)
+    mazes = [rand_maze(rng, H, W, pwall=0.35) for _ in 1:6]
+    p = Float64[2.0; 0.3 .* randn(rng, 5); 0.5 .* randn(rng, 5); randn(rng, 2); 0.5 .* randn(rng, 16)]
+    rowmajor(x) = reduce(vcat, [vec(permutedims(m[x]))' for m in mazes])
+    tok = Int8.(rowmajor(1)); Y = Float32.(rowmajor(2))
+    psi = zeros(Float32, 6, H * W)
+    loss, g, info = CRAM.mh_loss_grad(BACKEND, Float32.(p), todevice(BACKEND, tok), todevice(BACKEND, Y); H, W, psi_out=psi)
+    for (b, (t, _)) in enumerate(mazes)
+        ref = ref_psi(t, p[1]); got = permutedims(reshape(psi[b, :], W, H))
+        fin = isfinite.(ref)
+        @test fin == isfinite.(got)                                   # unreached cells stay at +Inf
+        @test maximum(abs.(ref[fin] .- got[fin])) < 1e-3
+    end
+    @test any(.!isfinite.(ref_psi(mazes[1][1], p[1])))                 # the set has unreached open cells or walls
+    @test isapprox(loss, ref_loss(p, mazes); rtol=1e-5)
+    gfd = zeros(29); h = 1e-6
+    for q in 1:29
+        pp = copy(p); pm = copy(p); pp[q] += h; pm[q] -= h
+        gfd[q] = (ref_loss(pp, mazes) - ref_loss(pm, mazes)) / (2h)
+    end
+    @test maximum(abs.(g .- gfd)) < 2e-4 * maximum(abs.(gfd))
+    @test abs(g[1] - gfd[1]) < 2e-3 * abs(gfd[1])                    # the mass, through the adjoint at the fixed point
+end
+
+@testset "maze-hard: the descent stops at a board that no single flip improves" begin
+    H = W = 8
+    rng = MersenneTwister(5)
+    mazes = [rand_maze(rng, H, W, pwall=0.3) for _ in 1:12]
+    # b_on - b_off = 1 makes the all-on board of the free cells a stable state; small tables and couplings perturb it
+    p = Float32[2; 0.2 .* randn(rng, 5); 0.1 .* randn(rng, 5); 0; 1; 0.1 .* randn(rng, 16)]
+    tok = Int8.(reduce(vcat, [vec(permutedims(m[1]))' for m in mazes]))
+    r = solve_maze_hard(p, tok; backend=BACKEND, H, W)
+    @test count(r.stopped) >= 10
+    for (b, (t, _)) in enumerate(mazes)
+        r.stopped[b] || continue
+        pd = Float64.(p)
+        psi = ref_psi(t, pd[1]); a = ref_attention(psi, pd[2:6])
+        board = Float64.(permutedims(reshape(r.board[b, :], W, H)))
+        E0 = ref_energy(pd, t, a, board)
+        for i in 1:H, j in 1:W
+            t[i, j] == 1 || continue
+            b2 = copy(board); b2[i, j] = 1 - b2[i, j]
+            @test ref_energy(pd, t, a, b2) - E0 >= -1e-4              # the certificate holds in the reference energy
+        end
+        @test all(board[t .== 0] .== 0) && all(board[t .>= 2] .== 1)  # the givens never move
+        @test r.used[b] % 16 == 0 && r.flop[b] > 0
+    end
+end

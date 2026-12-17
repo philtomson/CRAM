@@ -15,7 +15,7 @@ baselines/      wrappers around the authors' code of each baseline; see baseline
   records/      one JSON record per timed baseline fit (tracked)
 results/        the exported numbers that the paper's tables and figures read
 scripts/        prepare_data.py and the Sudoku split indices
-julia/          a Julia port (CPU or AMD GPU via AMDGPU.jl) of the Sudoku-Extreme, Maze-Unique, N-Queens and graph-coloring fit and search; see julia/README.md
+julia/          a Julia port (CPU or AMD GPU via AMDGPU.jl) of the Sudoku-Extreme, Maze-Unique, Maze-Hard, N-Queens and graph-coloring fit and search; see julia/README.md
 slurm/          job scripts
 tests/          pytest tests
 ```

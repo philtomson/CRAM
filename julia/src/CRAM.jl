@@ -10,6 +10,8 @@ Covered (a port of the PyTorch/Triton code in `cram/` and `experiments/`):
   * Maze-Unique: the free-kernel window energy, its pseudolikelihood fit, and focused Gibbs at T = 0.   -> `maze.jl`
   * N-Queens (the offset-shared Ising energy): the fit, the focused heat-bath search and GRAM's metrics.   -> `nqueens.jl`
   * Graph coloring (the `full` arm): the fit, the focused heat-bath search and GRAM's metrics.   -> `graph_coloring.jl`
+  * Maze-Hard (the paper's `cram-latent-zmu` model): the hidden layer on the open cells, its adjoint gradient, the fit and
+    the damped answer descent.   -> `maze_hard.jl`
 
 Differences from the Python code, all on purpose:
   * Gradients of the pseudolikelihood loss are written out by hand (no autodiff); training never differentiates
@@ -41,6 +43,7 @@ export GraphColoringFit, GraphColoringSearch, GraphColoringModel, load_graph_col
        gc_adjacency, gc_conflicts, gc_canonical, gc_pairs
 export NQueensFit, NQueensSearch, NQueensModel, load_nqueens, fit_nqueens, solve_nqueens, score_nqueens, nq_valid,
        nq_completions, nq_offsets, nq_matrix
+export MazeHardFit, fit_maze_hard, load_maze_hard, solve_maze_hard, score_maze_hard, mh_loss_grad, mh_settle, mh_attention, mh_init
 export dump_json
 
 include("util.jl")
@@ -49,5 +52,6 @@ include("sudoku_search.jl")
 include("maze.jl")
 include("graph_coloring.jl")
 include("nqueens.jl")
+include("maze_hard.jl")
 
 end # module

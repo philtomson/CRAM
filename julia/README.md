@@ -1,6 +1,6 @@
 # CRAM in Julia (AMDGPU.jl)
 
-A Julia port of the Sudoku-Extreme, Maze-Unique, N-Queens and graph-coloring parts of CRAM that runs on the CPU or on an AMD GPU (for example a
+A Julia port of the Sudoku-Extreme, Maze-Unique, Maze-Hard, N-Queens and graph-coloring parts of CRAM that runs on the CPU or on an AMD GPU (for example a
 Strix Halo, `gfx1151`) with [AMDGPU.jl](https://github.com/JuliaGPU/AMDGPU.jl). The PyTorch/Triton code in `cram/` and
 `experiments/` needs an NVIDIA GPU; this directory does not.
 
@@ -17,10 +17,12 @@ The kernels are written once with [KernelAbstractions.jl](https://github.com/Jul
 | Maze-Unique free window energy, fit, focused Gibbs at T = 0 | `cram/cram_maze.py`, `cram/maze_unique.py`, `experiments/maze_unique.py` | `src/maze.jl` |
 | N-Queens: offset-shared Ising energy (the paper's recipe), pseudolikelihood fit, focused heat-bath search, GRAM's metrics | `experiments/nqueens_offset.py` (arm `ising`), `cram/cram_nqueens.py`, `cram/nqueens_data.py` | `src/nqueens.jl` |
 | Graph coloring: the `full` arm (pair tables that read every edge token), pseudolikelihood + L1 fit, focused heat-bath search, GRAM's metrics | `cram/cram_graph_coloring.py`, `experiments/graph_coloring.py`, `cram/graph_coloring_data.py` | `src/graph_coloring.jl` |
+| Maze-Hard (appendix): the Maze-Unique energy plus a hidden layer on the open cells (29 parameters), the adjoint gradient at the fixed point, Adam fit, damped answer descent | `cram/cram_maze_hard_graph.py` (`GraphLatentEnergyMU`), `cram/maze_h3.py`, `experiments/maze_hard_latent.py` | `src/maze_hard.jl` |
 
-Not ported: Maze-Hard, the baselines, the operation-count tooling, the timing protocols, and the tuning stages of N-Queens
+Not ported: the baselines, the operation-count tooling, the timing protocols, and the tuning stages of N-Queens
 and graph coloring (`tune`, `select`, `screen`, `summary`: the Julia scripts use the paper's selected recipes). N-Queens covers
-only the `ising` arm that the paper reports; graph coloring only the `full` arm.
+only the `ising` arm that the paper reports; graph coloring only the `full` arm, and Maze-Hard only the paper's recipe (shared mass, source at G, attention coupling, answers `mu`,
+loss `pl`) without its diagnostics (rank correlation with the BFS distance, pointer accuracy) and the zero-temperature variant.
 
 ## Setup
 
@@ -51,6 +53,9 @@ The Julia code reads the files that the Python data script writes, so run that o
 ```sh
 uv run python scripts/prepare_data.py sudoku        # needs about 32 GB of memory
 uv run python scripts/prepare_data.py maze-unique
+uv run --no-project --with numpy --with huggingface_hub --with tyro --with argdantic --with pydantic --with tqdm \
+    python scripts/prepare_data.py maze-hard        # downloads the CSV files to data/maze-hard
+uv run --no-project --with numpy python julia/scripts/export_maze_hard.py   # writes the .npz files and the development split
 # N-Queens and graph coloring: GRAM's own builders, run in a clone of GRAM at the pinned commit (writes data/gram)
 git clone https://github.com/ahn-ml/gram-release third_party/gram-release && git -C third_party/gram-release checkout f2e32b9b11737890bfd4f39ead4cbea90835f91b
 uv run --no-project --with numpy --with huggingface_hub --with tyro --with argdantic --with pydantic --with tqdm \
@@ -75,6 +80,11 @@ julia --project=julia -t auto julia/scripts/sudoku.jl search --split 0 --backend
 # development mazes after fitting on train900; the test split is scored once, at the end)
 julia --project=julia -t auto julia/scripts/maze_unique.jl train --split train --seed 0 --backend amdgpu
 julia --project=julia -t auto julia/scripts/maze_unique.jl score --split train --seed 0 --backend amdgpu
+
+# Maze-Hard: fit on the 1,000 training mazes (the paper's 4,000 Adam updates), then score; the development run fits on
+# --split train900 and scores --split dev100. The test split is scored once per seed.
+julia --project=julia -t auto julia/scripts/maze_hard.jl train --split train --seed 0 --backend amdgpu
+julia --project=julia -t auto julia/scripts/maze_hard.jl score --split test --seed 0 --backend amdgpu
 
 # N-Queens (the paper's recipe, chosen at 10 x 10 and used unchanged at 8 x 8) and graph coloring (arm full): fit, then score
 # GRAM's test split (once per seed 0, 1, 2; a seed whose result file exists is skipped)
@@ -131,6 +141,24 @@ passes on the GPU (`CRAM_TEST_BACKEND=amdgpu`), with at least 12 GB of memory st
 
 No search stopped on a wrong board (wrong stops 0 everywhere). Single-output accuracy at 10 vertices is one graph lower
 per seed than the paper's mean (one chain of 192 reaches the cap); the 8-vertex runs match it.
+
+## Maze-Hard: results
+
+The paper's recipe (4,000 Adam updates of 64 mazes, learning rate 0.1) on all 1,000 training mazes, then the 1,000 test mazes,
+scored once per seed (CPU run, 8 threads; batches are drawn with Julia's generator, so the fit agrees with the paper's
+checkpoints statistically, not bit for bit):
+
+| Run | Julia, seeds 0, 1, 2 | Paper's record |
+| --- | --- | --- |
+| Test mazes solved | 999, 999, 999 of 1,000 | 999 of 1,000 per seed |
+| Wrong stops; budget failures | 1, 1, 1; 0, 0, 0 (the same maze, number 107 of the file, each time) | |
+| Mean operations per maze | 6.007M, 6.011M, 6.010M | 6.013M |
+| Learned mass e^mu | 3.73e8, 3.91e8, 3.70e8 | 3.74e8 (seed 0) |
+| Fit time | 201 s, 198 s, 198 s (8 CPU threads) | 25.6 s on an H200 (fused Triton kernels) |
+
+The development run (fit on 900 training mazes, 100 development mazes) solved 100 of 100. The gradients of all 29
+parameters, the mass one through the adjoint, agree with finite differences of a dense Float64 reference to 2e-4 relative
+(`test/runtests.jl`).
 
 ## How it differs from the Python code
 
