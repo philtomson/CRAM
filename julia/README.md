@@ -44,7 +44,9 @@ Julia only, and leave your shell as it is:
 env -u LD_LIBRARY_PATH -u ROCM_PATH julia --project=julia -t auto julia/scripts/sudoku.jl ...
 ```
 
-(This workaround has not been tried on the machine used for the results below.)
+(This workaround has been verified on the machine used for the results below: with it, `AMDGPU.versioninfo()` reports
+"Foreign ROCm libraries loaded: none" and no warning, and kernels compile and run. The results below were produced with
+the warning showing, and agree with the CPU runs.)
 
 ## Data
 
