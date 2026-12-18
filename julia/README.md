@@ -160,6 +160,12 @@ The development run (fit on 900 training mazes, 100 development mazes) solved 10
 parameters, the mass one through the adjoint, agree with finite differences of a dense Float64 reference to 2e-4 relative
 (`test/runtests.jl`).
 
+The same recipe on the AMD GPU (`--backend amdgpu`, seed 0, beside the same 85 GB job) gives the same result: 999 of
+1,000 solved, the one wrong stop again maze 107 and no budget failure, mean 6.007M operations, mass 3.731e8 — and the
+score pass runs all 1,000 test mazes in 2.3 s. The fit itself takes 1,125 s on the GPU, slower than the 8-thread CPU
+fit: the 4,000 updates each draw a 64-maze batch with host-synchronized settle and adjoint iterations, so they are
+latency-bound, and the search is where the GPU pays.
+
 ## How it differs from the Python code
 
 * **No autodiff.** The gradient of the pseudolikelihood loss is written out. For Sudoku the energy is one symmetric
